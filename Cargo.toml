@@ -1,0 +1,21 @@
+[package]
+name = "collie-commander"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+portable-pty = "0.8"
+async-nats = "0.37"
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+anyhow = "1"
+futures = "0.3"
+bytes = "1"
+toml = "0.8"
+hostname = "0.4"
+ratatui = "0.29"
+crossterm = "0.28"
