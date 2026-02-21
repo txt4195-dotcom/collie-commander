@@ -80,6 +80,48 @@ fn tool_definitions() -> Vec<McpToolInfo> {
             }),
         },
         McpToolInfo {
+            name: "provision_agent".into(),
+            description: "Set up MCP servers, hooks, agent files, and env vars for an agent's workdir".into(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "workdir": { "type": "string", "description": "Working directory to provision" },
+                    "mcp_servers": {
+                        "type": "array",
+                        "description": "MCP servers to add",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "command": { "type": "string" },
+                                "args": { "type": "array", "items": { "type": "string" } }
+                            },
+                            "required": ["name", "command"]
+                        }
+                    },
+                    "hooks": {
+                        "type": "array",
+                        "description": "Claude Code hooks to configure",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "event": { "type": "string" },
+                                "pattern": { "type": "string" },
+                                "command": { "type": "string" }
+                            },
+                            "required": ["event", "command"]
+                        }
+                    },
+                    "env": {
+                        "type": "object",
+                        "description": "Environment variables to set",
+                        "additionalProperties": { "type": "string" }
+                    }
+                },
+                "required": ["workdir"]
+            }),
+        },
+        McpToolInfo {
             name: "broadcast".into(),
             description: "Send a message to all running agents".into(),
             input_schema: serde_json::json!({
@@ -269,6 +311,79 @@ async fn call_tool(hub: &NatsHub, name: &str, args: &Value) -> Result<Value> {
                 Ok(mcp_text_result(&format!("No recent output from '{}'", agent_id)))
             } else {
                 Ok(mcp_text_result(&output))
+            }
+        }
+        "provision_agent" => {
+            let workdir = args.get("workdir").and_then(|v| v.as_str()).unwrap_or("");
+            if workdir.is_empty() {
+                anyhow::bail!("'workdir' is required");
+            }
+            let workdir_path = std::path::Path::new(workdir);
+
+            let mut results = Vec::new();
+
+            // MCP servers
+            if let Some(servers) = args.get("mcp_servers").and_then(|v| v.as_array()) {
+                for s in servers {
+                    let name = s.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let command = s.get("command").and_then(|v| v.as_str()).unwrap_or("");
+                    let mcp_args: Vec<String> = s.get("args")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                        .unwrap_or_default();
+
+                    let mut cmd = tokio::process::Command::new("claude");
+                    cmd.args(["mcp", "add", "--scope", "project", name, command]);
+                    cmd.args(&mcp_args);
+                    cmd.current_dir(workdir_path);
+                    match cmd.status().await {
+                        Ok(st) if st.success() => results.push(format!("MCP '{}': ok", name)),
+                        _ => results.push(format!("MCP '{}': failed", name)),
+                    }
+                }
+            }
+
+            // Hooks
+            if let Some(hooks) = args.get("hooks").and_then(|v| v.as_array()) {
+                let hooks_dir = workdir_path.join(".claude");
+                let _ = std::fs::create_dir_all(&hooks_dir);
+                let hooks_path = hooks_dir.join("hooks.json");
+
+                let mut hooks_map: serde_json::Map<String, serde_json::Value> =
+                    if hooks_path.exists() {
+                        let content = std::fs::read_to_string(&hooks_path).unwrap_or_default();
+                        serde_json::from_str(&content).unwrap_or_default()
+                    } else {
+                        serde_json::Map::new()
+                    };
+
+                for h in hooks {
+                    let event = h.get("event").and_then(|v| v.as_str()).unwrap_or("");
+                    let command = h.get("command").and_then(|v| v.as_str()).unwrap_or("");
+                    let pattern = h.get("pattern").and_then(|v| v.as_str());
+
+                    let entry = hooks_map
+                        .entry(event)
+                        .or_insert_with(|| serde_json::json!([]));
+                    if let Some(arr) = entry.as_array_mut() {
+                        let mut hook_obj = serde_json::json!({ "command": command });
+                        if let Some(p) = pattern {
+                            hook_obj["pattern"] = serde_json::json!(p);
+                        }
+                        arr.push(hook_obj);
+                    }
+                }
+
+                match std::fs::write(&hooks_path, serde_json::to_string_pretty(&hooks_map).unwrap_or_default()) {
+                    Ok(_) => results.push("Hooks: ok".to_string()),
+                    Err(e) => results.push(format!("Hooks: failed ({})", e)),
+                }
+            }
+
+            if results.is_empty() {
+                Ok(mcp_text_result("No provisioning actions specified"))
+            } else {
+                Ok(mcp_text_result(&results.join("\n")))
             }
         }
         "broadcast" => {

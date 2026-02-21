@@ -1,0 +1,23 @@
+services:
+
+  collie:
+    build: .
+    environment:
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      # Global NATS — all collie-commander calls inside the container use this
+      - COLLIE_NATS_URL=nats://msghub.42tabs.com:4222
+    volumes:
+      # Agent config (edit locally, hot-reloadable)
+      - ./examples/collie.toml:/config/collie.toml:ro
+      # Project files agents read/write
+      - ${PROJECT_DIR:-/home/dev/dev}:/workspace
+      # Claude settings, memory, agent files, Learned Patterns
+      - ${HOME}/.claude:/root/.claude
+    ports:
+      - "6080:6080"   # noVNC — open http://localhost:6080 in browser
+      - "5901:5901"   # raw VNC (for native VNC clients)
+      - "3001:3001"   # collie web dashboard
+    tty: true
+    stdin_open: true
+    shm_size: 256m    # X11 shared memory
+    restart: unless-stopped

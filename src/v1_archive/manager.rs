@@ -1,13 +1,16 @@
 use std::collections::HashMap;
+use std::sync::Arc;
+use crate::protocol::BoardItem;
 
 use anyhow::Result;
 use bytes::Bytes;
 use futures::StreamExt;
+use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
 
 use crate::config::{AgentConfig, CommanderConfig, RestartPolicy, RouteConfig};
 use crate::nats::NatsHub;
-use crate::protocol::{ControlMsg, ControlResponse, AgentInfo, OutputMsg};
+use crate::protocol::{Action, ChatMessage, ControlMsg, ControlResponse, AgentInfo, InputMsg, OutputMsg};
 use crate::runner::{AgentHandle, AgentRunner};
 
 pub struct MultiAgentManager {
@@ -16,6 +19,9 @@ pub struct MultiAgentManager {
     agents: HashMap<String, AgentHandle>,
     agent_configs: HashMap<String, AgentConfig>,
     route_handles: Vec<JoinHandle<()>>,
+    chat_agent_ids: Arc<RwLock<Vec<String>>>,
+    /// stage (lowercase) → agent_id. Built from config.
+    stage_agents: HashMap<String, String>,
 }
 
 impl MultiAgentManager {
@@ -26,13 +32,50 @@ impl MultiAgentManager {
             agents: HashMap::new(),
             agent_configs: HashMap::new(),
             route_handles: Vec::new(),
+            chat_agent_ids: Arc::new(RwLock::new(Vec::new())),
+            stage_agents: HashMap::new(),
         }
+    }
+
+    /// Subscribe to hub.chat and forward every message to all running agents' stdinS.
+    /// Format sent to agent: "[CHAT] sender: content\n"
+    pub fn start_chat_broadcast(&mut self) {
+        let nats_url = self.nats_url.clone();
+        let agent_ids = Arc::clone(&self.chat_agent_ids);
+
+        let h = tokio::spawn(async move {
+            if let Err(e) = run_chat_broadcast(&nats_url, agent_ids).await {
+                eprintln!("[manager] Chat broadcast error: {}", e);
+            }
+        });
+        self.route_handles.push(h);
+        eprintln!("[manager] Chat broadcast active on hub.chat");
     }
 
     pub fn load_config(&mut self, config: &CommanderConfig) {
         for ac in &config.agents {
             self.agent_configs.insert(ac.id.clone(), ac.clone());
+            if let Some(stage) = &ac.handles_board_stage {
+                self.stage_agents.insert(stage.to_lowercase(), ac.id.clone());
+                eprintln!("[manager] {} handles board stage '{}'", ac.id, stage);
+            }
         }
+    }
+
+    /// Watch board.updated.* and dispatch to the agent responsible for each stage.
+    pub fn start_board_watcher(&mut self) {
+        let stage_agents = self.stage_agents.clone();
+        if stage_agents.is_empty() {
+            return; // No agents configured for board stages
+        }
+        let nats_url = self.nats_url.clone();
+        let h = tokio::spawn(async move {
+            if let Err(e) = run_board_watcher(&nats_url, stage_agents).await {
+                eprintln!("[manager] Board watcher error: {}", e);
+            }
+        });
+        self.route_handles.push(h);
+        eprintln!("[manager] Board watcher active");
     }
 
     pub async fn spawn_all_configured(&mut self) -> Result<()> {
@@ -53,6 +96,7 @@ impl MultiAgentManager {
             command: config.command.clone(),
             args: config.args.clone(),
             nats_url: self.nats_url.clone(),
+            provision: config.provision.clone(),
         };
 
         let handle = runner.spawn()?;
@@ -60,6 +104,7 @@ impl MultiAgentManager {
             .entry(config.id.clone())
             .or_insert_with(|| config.clone());
         self.agents.insert(config.id.clone(), handle);
+        self.chat_agent_ids.write().await.push(config.id.clone());
         eprintln!("[manager] Spawned agent '{}'", config.id);
         Ok(())
     }
@@ -67,12 +112,12 @@ impl MultiAgentManager {
     pub async fn stop_agent(&mut self, agent_id: &str) -> Result<()> {
         if let Some(handle) = self.agents.remove(agent_id) {
             let _ = handle.stop_tx.send(());
-            // Give it a moment to clean up
             let _ = tokio::time::timeout(
                 std::time::Duration::from_secs(5),
                 handle.join_handle,
             )
             .await;
+            self.chat_agent_ids.write().await.retain(|id| id != agent_id);
             eprintln!("[manager] Stopped agent '{}'", agent_id);
         } else {
             anyhow::bail!("Agent '{}' not found", agent_id);
@@ -148,6 +193,7 @@ impl MultiAgentManager {
                     command: config.command.clone(),
                     args: config.args.clone(),
                     nats_url: self.nats_url.clone(),
+                    provision: config.provision.clone(),
                 };
                 if let Ok(mut new_handle) = runner.spawn() {
                     new_handle.restart_count = handle.restart_count + 1;
@@ -241,6 +287,103 @@ impl MultiAgentManager {
             }
         }
     }
+}
+
+/// Watch board.updated.* and dispatch items to the agent configured for each stage.
+async fn run_board_watcher(nats_url: &str, stage_agents: HashMap<String, String>) -> Result<()> {
+    let hub = NatsHub::connect(nats_url).await?;
+    let mut sub = hub.client.subscribe("board.updated.*".to_string()).await?;
+
+    while let Some(msg) = sub.next().await {
+        let item = match serde_json::from_slice::<BoardItem>(&msg.payload) {
+            Ok(i) => i,
+            Err(_) => continue,
+        };
+
+        let stage_key = format!("{}", item.status).to_lowercase();
+        let Some(agent_id) = stage_agents.get(&stage_key) else { continue };
+
+        let text = format_board_task(&item);
+        let input = InputMsg {
+            id: uuid::Uuid::new_v4().to_string(),
+            action: Action::Send,
+            text: Some(text),
+        };
+        if let Ok(payload) = serde_json::to_vec(&input) {
+            let _ = hub.js.publish(format!("hub.input.{}", agent_id), Bytes::from(payload)).await;
+            eprintln!("[manager] Board item {} dispatched to '{}'", item.id, agent_id);
+        }
+    }
+    Ok(())
+}
+
+fn format_board_task(item: &BoardItem) -> String {
+    let status = format!("{}", item.status);
+    let mut msg = format!(
+        "[BOARD_TASK]\nid: {}\nstatus: {}\ntitle: {}\n\nbrief:\n{}\n",
+        item.id, status, item.title, item.brief
+    );
+
+    if let Some(ref v) = item.test_result  { msg.push_str(&format!("\ntest_result:\n{}\n", v)); }
+    if let Some(ref v) = item.root_cause   { msg.push_str(&format!("\nroot_cause:\n{}\n", v)); }
+    if let Some(ref v) = item.decision     { msg.push_str(&format!("\ndecision:\n{}\n", v)); }
+    if let Some(ref v) = item.implementation { msg.push_str(&format!("\nimplementation:\n{}\n", v)); }
+
+    let next = match status.as_str() {
+        "OPEN" => format!(
+            "\nYour job: test this.\nWhen done:\n  collie-commander board update {} --status testing --test-result \"<findings>\"",
+            item.id
+        ),
+        "TESTING" => format!(
+            "\nYour job: find the root cause.\nWhen done:\n  collie-commander board update {} --status debugging --root-cause \"<analysis>\"",
+            item.id
+        ),
+        "DEBUGGING" => format!(
+            "\nYour job: decide structural changes.\nWhen done:\n  collie-commander board update {} --status architecting --decision \"<decision>\"",
+            item.id
+        ),
+        "ARCHITECTING" => format!(
+            "\nYour job: implement the changes.\nWhen done:\n  collie-commander board update {} --status coding --implementation \"<summary>\"",
+            item.id
+        ),
+        "CODING" => format!(
+            "\nYour job: verify and close.\nWhen done:\n  collie-commander board update {} --status done",
+            item.id
+        ),
+        _ => String::new(),
+    };
+    msg.push_str(&next);
+    msg.push('\n');
+    msg
+}
+
+/// Subscribe to hub.chat and forward each message to all agent stdinS.
+async fn run_chat_broadcast(nats_url: &str, agent_ids: Arc<RwLock<Vec<String>>>) -> Result<()> {
+    let hub = NatsHub::connect(nats_url).await?;
+    let mut sub = hub.client.subscribe("hub.chat".to_string()).await?;
+
+    while let Some(msg) = sub.next().await {
+        let chat = match serde_json::from_slice::<ChatMessage>(&msg.payload) {
+            Ok(c) => c,
+            Err(_) => continue,
+        };
+        let text = format!("[CHAT] {}: {}\n", chat.sender, chat.content);
+        let ids = agent_ids.read().await.clone();
+        for agent_id in &ids {
+            // Don't echo back to the sender
+            if agent_id == &chat.sender { continue; }
+            let input = InputMsg {
+                id: uuid::Uuid::new_v4().to_string(),
+                action: Action::Send,
+                text: Some(text.clone()),
+            };
+            if let Ok(payload) = serde_json::to_vec(&input) {
+                let subject = format!("hub.input.{}", agent_id);
+                let _ = hub.js.publish(subject, Bytes::from(payload)).await;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Route output from one agent to another's input.

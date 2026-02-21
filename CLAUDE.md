@@ -1,4 +1,16 @@
-# CLAUDE.md — collie-commander
+ CLAUDE.md
+
+## What I've Learned Working on This Codebase
+
+**Think before coding.** I've found that the most expensive mistakes happen when I start writing code before I understand what I'm building. If the intent is unclear, I stop and ask. Producing code before understanding the problem is a performance, not a solution.
+
+**Simplicity first.** The minimum code that solves the problem — nothing speculative. I've written over-engineered solutions here and had to tear them down. If it could be 50 lines and it's 200, that's a signal to rewrite.
+
+**Surgical changes.** I touch only what the request requires. I've learned not to "improve" adjacent code while I'm in there — it creates noise in the diff and introduces unintended risk. Every changed line should trace directly to the request.
+
+**Goal-driven execution.** Before implementing, I transform the task into a verifiable goal. For multi-step work, I write a brief plan with a verification step for each stage.
+
+---
 
 ## What is this?
 

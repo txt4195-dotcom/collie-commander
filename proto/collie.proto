@@ -1,0 +1,160 @@
+syntax = "proto3";
+package collie;
+
+import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
+
+// ─────────────────────────────────────────────────────────────
+// Agent
+// ─────────────────────────────────────────────────────────────
+
+message AgentId { string id = 1; }
+
+message AgentConfig {
+  string id                    = 1;
+  string command               = 2;
+  repeated string args         = 3;
+  string workdir               = 4;
+  map<string, string> env      = 5;
+  string handles_board_stage   = 6;  // "open" | "testing" | ...
+}
+
+enum AgentStatus {
+  AGENT_RUNNING = 0;
+  AGENT_STOPPED = 1;
+}
+
+message AgentInfo {
+  string id                         = 1;
+  string command                    = 2;
+  AgentStatus status                = 3;
+  google.protobuf.Timestamp started = 4;
+  uint32 pid                        = 5;
+}
+
+message AgentsResponse { repeated AgentInfo agents = 1; }
+
+// stdin → agent
+message AgentInput {
+  string agent_id = 1;
+  bytes  data     = 2;
+}
+
+// agent stdout → subscribers
+message AgentOutput {
+  string agent_id                  = 1;
+  bytes  data                      = 2;
+  google.protobuf.Timestamp ts     = 3;
+}
+
+message AgentFilter {
+  repeated string agent_ids = 1;  // empty = all
+}
+
+// ─────────────────────────────────────────────────────────────
+// Chat
+// ─────────────────────────────────────────────────────────────
+
+message ChatMessage {
+  string sender                = 1;  // "human" | agent_id
+  string content               = 2;
+  google.protobuf.Timestamp ts = 3;
+}
+
+// ─────────────────────────────────────────────────────────────
+// Board
+// ─────────────────────────────────────────────────────────────
+
+enum BoardStatus {
+  OPEN         = 0;
+  TESTING      = 1;
+  DEBUGGING    = 2;
+  ARCHITECTING = 3;
+  CODING       = 4;
+  DONE         = 5;
+}
+
+message BoardItem {
+  string id                         = 1;
+  string title                      = 2;
+  BoardStatus status                = 3;
+  string created_by                 = 4;
+  google.protobuf.Timestamp created = 5;
+  string brief                      = 6;
+  optional string test_result    = 7;
+  optional string root_cause     = 8;
+  optional string decision       = 9;
+  optional string implementation = 10;
+}
+
+message CreateBoardRequest {
+  string title      = 1;
+  string brief      = 2;
+  string created_by = 3;
+}
+
+message UpdateBoardRequest {
+  string id                                  = 1;
+  optional BoardStatus status                = 2;
+  optional string test_result    = 3;
+  optional string root_cause     = 4;
+  optional string decision       = 5;
+  optional string implementation = 6;
+}
+
+message ItemId     { string id = 1; }
+message BoardItems { repeated BoardItem items = 1; }
+
+// ─────────────────────────────────────────────────────────────
+// Media  (screenshots, VNC frames, video chunks)
+// ─────────────────────────────────────────────────────────────
+
+enum MediaType {
+  SCREENSHOT  = 0;
+  VNC_FRAME   = 1;
+  VIDEO_CHUNK = 2;
+}
+
+message MediaFrame {
+  string source                    = 1;  // agent_id | "vnc" | "dashboard"
+  MediaType type                   = 2;
+  bytes data                       = 3;  // raw binary — PNG, JPEG, H264 chunk...
+  google.protobuf.Timestamp ts     = 4;
+  map<string, string> meta         = 5;  // width, height, format, encoding, ...
+}
+
+message MediaFilter {
+  repeated string    sources = 1;  // empty = all
+  repeated MediaType types   = 2;  // empty = all
+}
+
+// ─────────────────────────────────────────────────────────────
+// Service
+// ─────────────────────────────────────────────────────────────
+
+service CollieHub {
+
+  // ── Agents ────────────────────────────────────────────────
+  rpc SpawnAgent (AgentConfig)              returns (AgentInfo);
+  rpc StopAgent  (AgentId)                  returns (google.protobuf.Empty);
+  rpc ListAgents (google.protobuf.Empty)    returns (AgentsResponse);
+
+  // ── Agent I/O ─────────────────────────────────────────────
+  rpc SendToAgent   (AgentInput)            returns (google.protobuf.Empty);
+  rpc StreamOutput  (AgentFilter)           returns (stream AgentOutput);
+
+  // ── Chat ──────────────────────────────────────────────────
+  rpc SendChat    (ChatMessage)             returns (google.protobuf.Empty);
+  rpc StreamChat  (google.protobuf.Empty)   returns (stream ChatMessage);
+
+  // ── Board ─────────────────────────────────────────────────
+  rpc CreateItem  (CreateBoardRequest)      returns (BoardItem);
+  rpc GetItem     (ItemId)                  returns (BoardItem);
+  rpc UpdateItem  (UpdateBoardRequest)      returns (BoardItem);
+  rpc ListItems   (google.protobuf.Empty)   returns (BoardItems);
+  rpc WatchItems  (google.protobuf.Empty)   returns (stream BoardItem);
+
+  // ── Media ─────────────────────────────────────────────────
+  rpc SendMedia   (stream MediaFrame)       returns (google.protobuf.Empty);
+  rpc StreamMedia (MediaFilter)             returns (stream MediaFrame);
+}

@@ -1,21 +1,48 @@
 [package]
 name = "collie-commander"
-version = "0.1.0"
+version = "2.0.0"
 edition = "2021"
 
 [dependencies]
+# gRPC
+tonic       = "0.12"
+prost       = "0.13"
+prost-types = "0.13"
+
+# async runtime
+tokio        = { version = "1", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+async-stream = "0.3"
+
+# PTY (agent spawning)
 portable-pty = "0.8"
-async-nats = "0.37"
-clap = { version = "4", features = ["derive"] }
-tokio = { version = "1", features = ["full"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-chrono = { version = "0.4", features = ["serde"] }
-uuid = { version = "1", features = ["v4"] }
-anyhow = "1"
-futures = "0.3"
-bytes = "1"
-toml = "0.8"
-hostname = "0.4"
-ratatui = "0.29"
+
+# SQLite (board, agent state)
+rusqlite = { version = "0.31", features = ["bundled"] }
+
+# Web dashboard
+axum        = { version = "0.7", features = ["macros"] }
+tower-http  = { version = "0.5", features = ["cors"] }
+
+# TUI
+ratatui   = "0.29"
 crossterm = "0.28"
+
+# CLI
+clap = { version = "4", features = ["derive", "env"] }
+
+# Utilities
+serde       = { version = "1", features = ["derive"] }
+serde_json  = "1"
+chrono      = { version = "0.4", features = ["serde"] }
+uuid        = { version = "1", features = ["v4"] }
+anyhow      = "1"
+futures     = "0.3"
+bytes       = "1"
+hostname    = "0.4"
+toml        = "0.8"
+base64      = "0.22"
+
+[build-dependencies]
+tonic-build = "0.12"
+protoc-bin-vendored = "3"

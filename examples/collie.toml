@@ -1,0 +1,60 @@
+[commander]
+# Global NATS. Override with COLLIE_NATS_URL env var or --nats-url flag.
+nats_url = "nats://msghub.42tabs.com:4222"
+id = "local"
+
+# Board pipeline:
+# Human creates item (OPEN) → tester → debugger → architect → programmer → DONE
+#
+# Each agent receives a [BOARD_TASK] message on stdin when the item reaches its stage.
+# The agent calls `collie-commander board update <id> --status <next> ...` when done.
+
+[[agents]]
+id = "tester"
+command = "claude"
+args = ["--dangerously-skip-permissions"]
+restart = "on_failure"
+max_restarts = 3
+handles_board_stage = "open"       # triggered when item.status == OPEN
+
+[agents.provision]
+workdir = "/home/dev/dev/13hoola"  # adjust to your project root
+
+[[agents]]
+id = "debugger"
+command = "claude"
+args = ["--dangerously-skip-permissions"]
+restart = "on_failure"
+max_restarts = 3
+handles_board_stage = "testing"    # triggered when item.status == TESTING
+
+[agents.provision]
+workdir = "/home/dev/dev/13hoola"
+
+[[agents]]
+id = "architect"
+command = "claude"
+args = ["--dangerously-skip-permissions"]
+restart = "on_failure"
+max_restarts = 3
+handles_board_stage = "debugging"  # triggered when item.status == DEBUGGING
+
+[agents.provision]
+workdir = "/home/dev/dev/13hoola"
+
+[[agents]]
+id = "programmer"
+command = "claude"
+args = ["--dangerously-skip-permissions"]
+restart = "on_failure"
+max_restarts = 3
+handles_board_stage = "architecting" # triggered when item.status == ARCHITECTING
+
+[agents.provision]
+workdir = "/home/dev/dev/13hoola"
+
+# Optional: collie MCP server so agents can call board/chat tools via MCP
+# [[agents.provision.mcp_servers]]
+# name = "collie"
+# command = "collie-commander"
+# args = ["mcp-serve"]

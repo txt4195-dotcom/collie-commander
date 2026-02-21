@@ -3,309 +3,454 @@ use std::io;
 use std::time::Duration;
 
 use anyhow::Result;
-use bytes::Bytes;
 use crossterm::event::{self, Event, KeyCode, KeyModifiers};
-use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::execute;
-use futures::StreamExt;
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
 use ratatui::prelude::*;
-use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, Wrap};
 use tokio::sync::mpsc;
+use tonic::transport::Channel;
 
-use crate::nats::NatsHub;
-use crate::protocol::{InputMsg, Action, OutputMsg};
+use crate::proto::collie::{
+    collie_hub_client::CollieHubClient,
+    AgentFilter, BoardItem, BoardStatus, ChatMessage, CreateBoardRequest,
+    UpdateBoardRequest,
+};
 
-const MAX_OUTPUT_LINES: usize = 1000;
+const MAX_LINES: usize = 1000;
 
-struct AgentBuffer {
-    lines: VecDeque<String>,
-}
+// ─── State types ─────────────────────────────────────────────────────────────
 
-impl AgentBuffer {
-    fn new() -> Self {
-        Self {
-            lines: VecDeque::new(),
-        }
-    }
+#[derive(Debug, Clone, PartialEq)]
+enum View { Agents, Board, BoardDetail(usize), BoardCreate, Chat }
 
-    fn push(&mut self, text: &str) {
-        // Split by newlines but also handle partial lines
+#[derive(Clone)]
+struct ChatLine { sender: String, content: String }
+
+struct AgentBuf { lines: VecDeque<String> }
+impl AgentBuf {
+    fn new() -> Self { Self { lines: VecDeque::new() } }
+    fn push(&mut self, data: &[u8]) {
+        let text = String::from_utf8_lossy(data);
         for line in text.split('\n') {
             if !line.is_empty() {
                 self.lines.push_back(line.to_string());
-                if self.lines.len() > MAX_OUTPUT_LINES {
-                    self.lines.pop_front();
-                }
+                if self.lines.len() > MAX_LINES { self.lines.pop_front(); }
             }
         }
     }
 }
 
-enum TuiEvent {
+// ─── Events ──────────────────────────────────────────────────────────────────
+
+enum Ev {
     Key(event::KeyEvent),
-    Output { agent_id: String, data: String },
-    AgentDiscovered(String),
-    Tick,
+    AgentOutput  { agent_id: String, data: Vec<u8> },
+    AgentFound   (String),
+    ChatLine     (ChatLine),
+    BoardItems   (Vec<BoardItem>),
+    BoardUpdate  (BoardItem),
 }
 
-pub async fn run_console(nats_url: &str) -> Result<()> {
-    let hub = NatsHub::connect(nats_url).await?;
+// ─── Entry ───────────────────────────────────────────────────────────────────
 
-    // Discover agents from KV
-    let initial_agents = hub.list_agents().await?;
-    let mut agent_ids: Vec<String> = initial_agents.iter().map(|a| a.agent_id.clone()).collect();
+pub async fn run_console(grpc_addr: &str) -> Result<()> {
+    let url    = format!("http://{}", grpc_addr);
+    let chan   = Channel::from_shared(url)?.connect().await?;
+    let client = CollieHubClient::new(chan);
 
-    // Channel for TUI events
-    let (tx, mut rx) = mpsc::channel::<TuiEvent>(512);
+    let (tx, mut rx) = mpsc::channel::<Ev>(512);
 
-    // Subscribe to all agent outputs via core NATS wildcard
-    let tx_nats = tx.clone();
-    let nats_url_clone = nats_url.to_string();
-    tokio::spawn(async move {
-        let hub = match NatsHub::connect(&nats_url_clone).await {
-            Ok(h) => h,
-            Err(_) => return,
-        };
-
-        // Use core NATS subscription for real-time output
-        let mut sub = match hub.client.subscribe("hub.output.*".to_string()).await {
-            Ok(s) => s,
-            Err(_) => return,
-        };
-
-        while let Some(msg) = sub.next().await {
-            // Extract agent_id from subject "hub.output.{agent_id}"
-            let agent_id = msg.subject.strip_prefix("hub.output.")
-                .unwrap_or("")
-                .to_string();
-
-            if agent_id.is_empty() {
-                continue;
+    // ── Background: stream agent output ──────────────────────────────────────
+    {
+        let mut c = client.clone();
+        let tx2   = tx.clone();
+        tokio::spawn(async move {
+            let Ok(res) = c.stream_output(AgentFilter { agent_ids: vec![] }).await else { return };
+            let mut stream = res.into_inner();
+            while let Ok(Some(out)) = stream.message().await {
+                let _ = tx2.send(Ev::AgentFound(out.agent_id.clone())).await;
+                let _ = tx2.send(Ev::AgentOutput { agent_id: out.agent_id, data: out.data }).await;
             }
+        });
+    }
 
-            if let Ok(output) = serde_json::from_slice::<OutputMsg>(&msg.payload) {
-                let _ = tx_nats.send(TuiEvent::AgentDiscovered(agent_id.clone())).await;
-                let _ = tx_nats
-                    .send(TuiEvent::Output {
-                        agent_id,
-                        data: output.data,
-                    })
-                    .await;
+    // ── Background: stream chat ───────────────────────────────────────────────
+    {
+        let mut c = client.clone();
+        let tx2   = tx.clone();
+        tokio::spawn(async move {
+            let Ok(res) = c.stream_chat(()).await else { return };
+            let mut stream = res.into_inner();
+            while let Ok(Some(msg)) = stream.message().await {
+                let _ = tx2.send(Ev::ChatLine(ChatLine {
+                    sender: msg.sender, content: msg.content,
+                })).await;
             }
-        }
-    });
+        });
+    }
 
-    // Keyboard input thread
-    let tx_key = tx.clone();
-    std::thread::spawn(move || {
-        loop {
-            if event::poll(Duration::from_millis(100)).unwrap_or(false) {
-                if let Ok(Event::Key(key)) = event::read() {
-                    if tx_key.blocking_send(TuiEvent::Key(key)).is_err() {
-                        break;
+    // ── Background: watch board items ─────────────────────────────────────────
+    {
+        let mut c = client.clone();
+        let tx2   = tx.clone();
+        tokio::spawn(async move {
+            let Ok(res) = c.watch_items(()).await else { return };
+            let mut stream = res.into_inner();
+            while let Ok(Some(item)) = stream.message().await {
+                let _ = tx2.send(Ev::BoardUpdate(item)).await;
+            }
+        });
+    }
+
+    // ── Background: poll board list every 3s ─────────────────────────────────
+    {
+        let mut c = client.clone();
+        let tx2   = tx.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                if let Ok(res) = c.list_items(()).await {
+                    let _ = tx2.send(Ev::BoardItems(res.into_inner().items)).await;
+                }
+            }
+        });
+    }
+
+    // ── Background: keyboard ──────────────────────────────────────────────────
+    {
+        let tx2 = tx.clone();
+        tokio::spawn(async move {
+            loop {
+                if let Ok(true) = event::poll(Duration::from_millis(50)) {
+                    if let Ok(Event::Key(k)) = event::read() {
+                        if tx2.send(Ev::Key(k)).await.is_err() { break; }
                     }
                 }
             }
-        }
-    });
+        });
+    }
 
-    // Tick timer for periodic refresh
-    let tx_tick = tx.clone();
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(1));
-        loop {
-            interval.tick().await;
-            if tx_tick.send(TuiEvent::Tick).await.is_err() {
-                break;
-            }
-        }
-    });
-
-    // Setup terminal
+    // ── Terminal setup ────────────────────────────────────────────────────────
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
-    let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
+    let backend = ratatui::backend::CrosstermBackend::new(stdout);
+    let mut term = ratatui::Terminal::new(backend)?;
 
-    // State
-    let mut buffers: HashMap<String, AgentBuffer> = HashMap::new();
-    for id in &agent_ids {
-        buffers.insert(id.clone(), AgentBuffer::new());
-    }
-    let mut active_idx: usize = 0;
-    let mut input_text = String::new();
+    // ── State ─────────────────────────────────────────────────────────────────
+    let board_init = client.clone().list_items(()).await
+        .map(|r| r.into_inner().items).unwrap_or_default();
 
-    // Event loop
+    let mut bufs:         HashMap<String, AgentBuf> = HashMap::new();
+    let mut agent_ids:    Vec<String>                = vec![];
+    let mut active_idx:   usize                      = 0;
+    let mut agent_input = String::new();
+    let mut view         = View::Agents;
+    let mut board        = board_init;
+    let mut board_sel    = 0usize;
+    let mut create_input = String::new();
+    let mut chat_lines:  VecDeque<ChatLine>          = VecDeque::new();
+    let mut chat_input   = String::new();
+
+    // ── Event loop ────────────────────────────────────────────────────────────
     loop {
-        // Draw
         let active_agent = agent_ids.get(active_idx).cloned();
-        terminal.draw(|f| {
-            draw_ui(f, &agent_ids, active_idx, &buffers, &active_agent, &input_text);
-        })?;
+        term.draw(|f| render(f, &agent_ids, active_idx, &bufs, &active_agent,
+            &agent_input, &view, &board, board_sel, &create_input,
+            &chat_lines, &chat_input))?;
 
-        // Handle events
-        match rx.recv().await {
-            Some(TuiEvent::Key(key)) => {
-                if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        let Some(ev) = rx.recv().await else { break };
+
+        match ev {
+            Ev::Key(k) => {
+                if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
                     break;
                 }
-                match key.code {
-                    KeyCode::F(n) if n >= 1 && n <= 9 => {
-                        let idx = (n - 1) as usize;
-                        if idx < agent_ids.len() {
-                            active_idx = idx;
-                        }
-                    }
-                    KeyCode::Enter => {
-                        if !input_text.is_empty() {
-                            if let Some(agent_id) = &active_agent {
-                                let msg = InputMsg {
-                                    id: uuid::Uuid::new_v4().to_string(),
-                                    action: Action::Send,
-                                    text: Some(input_text.clone()),
-                                };
-                                if let Ok(payload) = serde_json::to_vec(&msg) {
-                                    let subject = format!("hub.input.{}", agent_id);
-                                    let _ = hub
-                                        .js
-                                        .publish(subject, Bytes::from(payload))
-                                        .await;
-                                }
-                            }
-                            input_text.clear();
-                        }
-                    }
-                    KeyCode::Backspace => {
-                        input_text.pop();
-                    }
-                    KeyCode::Char(c) => {
-                        input_text.push(c);
-                    }
-                    _ => {}
-                }
+                handle_key(k, &mut view, &mut active_idx, &mut agent_input,
+                    &mut board_sel, &mut create_input, &mut chat_input,
+                    &agent_ids, &board, &mut client.clone(), &mut chat_lines).await;
             }
-            Some(TuiEvent::Output { agent_id, data }) => {
-                buffers
-                    .entry(agent_id)
-                    .or_insert_with(AgentBuffer::new)
-                    .push(&data);
-            }
-            Some(TuiEvent::AgentDiscovered(id)) => {
+            Ev::AgentFound(id) => {
                 if !agent_ids.contains(&id) {
                     agent_ids.push(id.clone());
-                    buffers.insert(id, AgentBuffer::new());
+                    bufs.insert(id, AgentBuf::new());
                 }
             }
-            Some(TuiEvent::Tick) => {
-                // Just refresh
+            Ev::AgentOutput { agent_id, data } => {
+                // agent buffer
+                bufs.entry(agent_id.clone()).or_insert_with(AgentBuf::new).push(&data);
+                // chat timeline
+                let text = String::from_utf8_lossy(&data);
+                for line in text.lines() {
+                    if !line.is_empty() {
+                        chat_lines.push_back(ChatLine { sender: agent_id.clone(), content: line.to_string() });
+                        if chat_lines.len() > MAX_LINES { chat_lines.pop_front(); }
+                    }
+                }
             }
-            None => break,
+            Ev::ChatLine(line) => {
+                chat_lines.push_back(line);
+                if chat_lines.len() > MAX_LINES { chat_lines.pop_front(); }
+            }
+            Ev::BoardItems(items) => {
+                board = items;
+                board_sel = board_sel.min(board.len().saturating_sub(1));
+            }
+            Ev::BoardUpdate(item) => {
+                if let Some(pos) = board.iter().position(|i| i.id == item.id) {
+                    board[pos] = item;
+                } else {
+                    board.push(item);
+                }
+            }
         }
     }
 
-    // Cleanup
     disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
-    terminal.show_cursor()?;
-
+    execute!(term.backend_mut(), LeaveAlternateScreen)?;
+    term.show_cursor()?;
     Ok(())
 }
 
-fn draw_ui(
-    f: &mut Frame,
+// ─── Key handler ─────────────────────────────────────────────────────────────
+
+async fn handle_key(
+    k: event::KeyEvent,
+    view: &mut View,
+    active_idx: &mut usize,
+    agent_input: &mut String,
+    board_sel: &mut usize,
+    create_input: &mut String,
+    chat_input: &mut String,
     agent_ids: &[String],
-    active_idx: usize,
-    buffers: &HashMap<String, AgentBuffer>,
-    active_agent: &Option<String>,
-    input_text: &str,
+    board: &[BoardItem],
+    client: &mut CollieHubClient<Channel>,
+    chat_lines: &mut VecDeque<ChatLine>,
 ) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3),   // Agent tabs
-            Constraint::Min(10),     // Output
-            Constraint::Length(3),   // Input
-            Constraint::Length(1),   // Status bar
-        ])
-        .split(f.area());
-
-    // Agent tabs
-    let tabs: Vec<ListItem> = agent_ids
-        .iter()
-        .enumerate()
-        .map(|(i, id)| {
-            let marker = if i == active_idx { ">" } else { " " };
-            let label = format!(" {} [F{}] {} ", marker, i + 1, id);
-            ListItem::new(label)
-        })
-        .collect();
-
-    let _tabs_widget = List::new(tabs)
-        .block(Block::default().borders(Borders::ALL).title(" Agents "))
-        .direction(ratatui::widgets::ListDirection::TopToBottom);
-
-    // Render tabs horizontally as a paragraph instead
-    let tab_text: String = agent_ids
-        .iter()
-        .enumerate()
-        .map(|(i, id)| {
-            if i == active_idx {
-                format!(" [F{}] {} * ", i + 1, id)
-            } else {
-                format!(" [F{}] {} ", i + 1, id)
+    use crate::proto::collie::AgentInput;
+    match view {
+        View::Agents => match k.code {
+            KeyCode::Tab => *view = View::Chat,
+            KeyCode::F(n) if n >= 1 && n <= 9 => {
+                let i = (n - 1) as usize;
+                if i < agent_ids.len() { *active_idx = i; }
             }
-        })
-        .collect::<Vec<_>>()
-        .join("|");
+            KeyCode::Enter if !agent_input.is_empty() => {
+                if let Some(id) = agent_ids.get(*active_idx) {
+                    let _ = client.send_to_agent(AgentInput {
+                        agent_id: id.clone(), data: format!("{}\n", agent_input).into_bytes(),
+                    }).await;
+                }
+                agent_input.clear();
+            }
+            KeyCode::Backspace => { agent_input.pop(); }
+            KeyCode::Char(c)   => { agent_input.push(c); }
+            _ => {}
+        },
+        View::Chat => match k.code {
+            KeyCode::Tab  => *view = View::Board,
+            KeyCode::Esc  => *view = View::Agents,
+            KeyCode::Enter if !chat_input.is_empty() => {
+                let content = chat_input.clone();
+                chat_input.clear();
+                chat_lines.push_back(ChatLine { sender: "human".into(), content: content.clone() });
+                if chat_lines.len() > MAX_LINES { chat_lines.pop_front(); }
+                let _ = client.send_chat(ChatMessage {
+                    sender: "human".into(), content,
+                    ts: Some(now_ts()),
+                }).await;
+            }
+            KeyCode::Backspace => { chat_input.pop(); }
+            KeyCode::Char(c)   => { chat_input.push(c); }
+            _ => {}
+        },
+        View::Board => match k.code {
+            KeyCode::Tab | KeyCode::Esc => *view = View::Agents,
+            KeyCode::Up   => { if *board_sel > 0 { *board_sel -= 1; } }
+            KeyCode::Down => { if *board_sel + 1 < board.len() { *board_sel += 1; } }
+            KeyCode::Enter if !board.is_empty() => *view = View::BoardDetail(*board_sel),
+            KeyCode::Char('n') => { create_input.clear(); *view = View::BoardCreate; }
+            _ => {}
+        },
+        View::BoardDetail(_) => match k.code {
+            KeyCode::Esc | KeyCode::Backspace => *view = View::Board,
+            KeyCode::Tab => *view = View::Agents,
+            _ => {}
+        },
+        View::BoardCreate => match k.code {
+            KeyCode::Esc => *view = View::Board,
+            KeyCode::Enter if !create_input.is_empty() => {
+                let _ = client.create_item(CreateBoardRequest {
+                    title: create_input.clone(),
+                    brief: create_input.clone(),
+                    created_by: "human".into(),
+                }).await;
+                create_input.clear();
+                *view = View::Board;
+            }
+            KeyCode::Backspace => { create_input.pop(); }
+            KeyCode::Char(c)   => { create_input.push(c); }
+            _ => {}
+        },
+    }
+}
 
-    let tabs_para = Paragraph::new(tab_text)
-        .block(Block::default().borders(Borders::ALL).title(" Agents "));
-    f.render_widget(tabs_para, chunks[0]);
+// ─── Rendering ────────────────────────────────────────────────────────────────
 
-    // Output area
-    let title = match active_agent {
-        Some(id) => format!(" {} (active) ", id),
-        None => " No agents ".to_string(),
-    };
+fn render(
+    f: &mut Frame,
+    agent_ids: &[String], active_idx: usize,
+    bufs: &HashMap<String, AgentBuf>, active_agent: &Option<String>,
+    agent_input: &str, view: &View,
+    board: &[BoardItem], board_sel: usize,
+    create_input: &str, chat_lines: &VecDeque<ChatLine>, chat_input: &str,
+) {
+    match view {
+        View::Agents                => draw_agents(f, agent_ids, active_idx, bufs, active_agent, agent_input),
+        View::Chat                  => draw_chat(f, chat_lines, chat_input),
+        View::Board                 => draw_board(f, board, board_sel),
+        View::BoardDetail(idx)      => draw_detail(f, board, *idx),
+        View::BoardCreate           => { draw_board(f, board, board_sel); draw_create(f, create_input); }
+    }
+}
 
-    let output_lines: Vec<Line> = match active_agent {
-        Some(id) => {
-            buffers
-                .get(id)
-                .map(|buf| {
-                    buf.lines
-                        .iter()
-                        .map(|l| Line::from(l.as_str()))
-                        .collect()
-                })
-                .unwrap_or_default()
-        }
-        None => vec![Line::from("No agent selected. Press F1-F9 to switch.")],
-    };
+fn draw_agents(f: &mut Frame, ids: &[String], active: usize,
+    bufs: &HashMap<String, AgentBuf>, active_agent: &Option<String>, input: &str,
+) {
+    let chunks = Layout::vertical([
+        Constraint::Length(3), Constraint::Min(5), Constraint::Length(3), Constraint::Length(1),
+    ]).split(f.area());
 
-    // Auto-scroll: calculate offset to show the last lines
-    let visible_height = chunks[1].height.saturating_sub(2) as usize; // minus borders
-    let total = output_lines.len();
-    let scroll = if total > visible_height {
-        (total - visible_height) as u16
-    } else {
-        0
-    };
+    let tabs = ids.iter().enumerate().map(|(i, id)| {
+        if i == active { format!(" [F{}] {}* ", i+1, id) } else { format!(" [F{}] {} ", i+1, id) }
+    }).collect::<Vec<_>>().join("|");
+    f.render_widget(Paragraph::new(format!(" [Agents*] | [Chat] | [Board]   {}", tabs))
+        .block(Block::bordered().title(" Console ")), chunks[0]);
 
-    let output_widget = Paragraph::new(output_lines)
-        .block(Block::default().borders(Borders::ALL).title(title))
-        .wrap(Wrap { trim: false })
-        .scroll((scroll, 0));
-    f.render_widget(output_widget, chunks[1]);
+    let lines: Vec<Line> = active_agent.as_ref()
+        .and_then(|id| bufs.get(id))
+        .map(|b| b.lines.iter().map(|l| Line::from(l.as_str())).collect())
+        .unwrap_or_default();
+    let vis    = chunks[1].height.saturating_sub(2) as usize;
+    let scroll = lines.len().saturating_sub(vis) as u16;
+    f.render_widget(Paragraph::new(lines)
+        .block(Block::bordered().title(active_agent.as_deref().unwrap_or("no agent")))
+        .wrap(Wrap { trim: false }).scroll((scroll, 0)), chunks[1]);
 
-    // Input
-    let input_widget = Paragraph::new(format!("> {}", input_text))
-        .block(Block::default().borders(Borders::ALL).title(" Input "));
-    f.render_widget(input_widget, chunks[2]);
+    f.render_widget(Paragraph::new(format!("> {}", input)).block(Block::bordered().title(" Input ")), chunks[2]);
+    f.render_widget(Paragraph::new(" Tab: Chat | F1-F9: Agent | Enter: Send | Ctrl+C: Quit")
+        .style(Style::default().fg(Color::DarkGray)), chunks[3]);
+}
 
-    // Status bar
-    let status = Paragraph::new(" F1-F9: Switch | Enter: Send | Ctrl+C: Quit")
-        .style(Style::default().fg(Color::DarkGray));
-    f.render_widget(status, chunks[3]);
+fn draw_chat(f: &mut Frame, lines: &VecDeque<ChatLine>, input: &str) {
+    let chunks = Layout::vertical([
+        Constraint::Length(3), Constraint::Min(5), Constraint::Length(3), Constraint::Length(1),
+    ]).split(f.area());
+
+    f.render_widget(Paragraph::new(" [Agents] | [Chat*] | [Board]  —  Group Chat")
+        .block(Block::bordered().title(" Chat ")), chunks[0]);
+
+    let vis  = chunks[1].height.saturating_sub(2) as usize;
+    let skip = lines.len().saturating_sub(vis);
+    let out: Vec<Line> = lines.iter().skip(skip).map(|l| {
+        let color = if l.sender == "human" { Color::Green } else { Color::Cyan };
+        Line::from(vec![
+            Span::styled(format!("{}: ", l.sender), Style::default().fg(color).bold()),
+            Span::raw(l.content.clone()),
+        ])
+    }).collect();
+    f.render_widget(Paragraph::new(out).block(Block::bordered().title(format!(" {} messages ", lines.len()))), chunks[1]);
+
+    f.render_widget(Paragraph::new(format!("> {}_", input)).block(Block::bordered().title(" You ")), chunks[2]);
+    f.render_widget(Paragraph::new(" Enter: Send | Tab: Board | Esc: Agents | Ctrl+C: Quit")
+        .style(Style::default().fg(Color::DarkGray)), chunks[3]);
+}
+
+fn status_label(s: i32) -> (&'static str, Color) {
+    match BoardStatus::try_from(s).unwrap_or(BoardStatus::Open) {
+        BoardStatus::Open         => ("OPEN",         Color::White),
+        BoardStatus::Testing      => ("TESTING",      Color::Yellow),
+        BoardStatus::Debugging    => ("DEBUGGING",    Color::Red),
+        BoardStatus::Architecting => ("ARCHITECTING", Color::Blue),
+        BoardStatus::Coding       => ("CODING",       Color::Cyan),
+        BoardStatus::Done         => ("DONE",         Color::Green),
+    }
+}
+
+fn draw_board(f: &mut Frame, board: &[BoardItem], sel: usize) {
+    let chunks = Layout::vertical([
+        Constraint::Length(3), Constraint::Min(5), Constraint::Length(1),
+    ]).split(f.area());
+
+    f.render_widget(Paragraph::new(" [Agents] | [Chat] | [Board*]  (Tab to Agents)")
+        .block(Block::bordered().title(" Board ")), chunks[0]);
+
+    let header = Row::new(vec![
+        Cell::from(" "), Cell::from("STATUS").fg(Color::Gray),
+        Cell::from("ID").fg(Color::Gray), Cell::from("TITLE").fg(Color::Gray),
+        Cell::from("BY").fg(Color::Gray),
+    ]).bottom_margin(1);
+
+    let rows: Vec<Row> = board.iter().enumerate().map(|(i, item)| {
+        let (label, color) = status_label(item.status);
+        let marker  = if i == sel { "▶" } else { " " };
+        let title   = if item.title.len() > 45 { format!("{}...", &item.title[..42]) } else { item.title.clone() };
+        let style   = if i == sel { Style::default().bg(Color::DarkGray) } else { Style::default() };
+        Row::new(vec![
+            Cell::from(marker),
+            Cell::from(label).fg(color),
+            Cell::from(item.id[..8.min(item.id.len())].to_string()).fg(Color::DarkGray),
+            Cell::from(title),
+            Cell::from(item.created_by.clone()).fg(Color::DarkGray),
+        ]).style(style)
+    }).collect();
+
+    f.render_widget(Table::new(rows, [
+        Constraint::Length(2), Constraint::Length(14),
+        Constraint::Length(10), Constraint::Min(30), Constraint::Length(10),
+    ]).header(header).block(Block::bordered().title(format!(" {} items ", board.len()))), chunks[1]);
+
+    f.render_widget(Paragraph::new(" ↑↓: Nav | Enter: Detail | n: New | Tab: Agents | Ctrl+C: Quit")
+        .style(Style::default().fg(Color::DarkGray)), chunks[2]);
+}
+
+fn draw_detail(f: &mut Frame, board: &[BoardItem], idx: usize) {
+    let Some(item) = board.get(idx) else { return };
+    let (label, color) = status_label(item.status);
+    let chunks = Layout::vertical([
+        Constraint::Length(4), Constraint::Min(3), Constraint::Length(5),
+        Constraint::Length(5), Constraint::Length(5), Constraint::Length(5), Constraint::Length(1),
+    ]).split(f.area());
+
+    f.render_widget(Paragraph::new(format!("Status: {}  |  By: {}  |  ID: {}", label, item.created_by, item.id))
+        .block(Block::bordered().title(format!(" {} ", item.title)).border_style(Style::default().fg(color))), chunks[0]);
+
+    for (i, (title, text)) in [
+        ("Brief", item.brief.as_str()),
+        ("Test Result", item.test_result.as_deref().unwrap_or("(pending)")),
+        ("Root Cause",  item.root_cause.as_deref().unwrap_or("(pending)")),
+        ("Decision",    item.decision.as_deref().unwrap_or("(pending)")),
+        ("Implementation", item.implementation.as_deref().unwrap_or("(pending)")),
+    ].iter().enumerate() {
+        f.render_widget(Paragraph::new(*text).block(Block::bordered().title(format!(" {} ", title)))
+            .wrap(Wrap { trim: false }), chunks[i + 1]);
+    }
+
+    f.render_widget(Paragraph::new(" Esc: Board | Tab: Agents | Ctrl+C: Quit")
+        .style(Style::default().fg(Color::DarkGray)), chunks[6]);
+}
+
+fn draw_create(f: &mut Frame, input: &str) {
+    let area = f.area();
+    let w = 64_u16.min(area.width.saturating_sub(4));
+    let popup = Rect::new((area.width - w) / 2, (area.height - 5) / 2, w, 5);
+    f.render_widget(Clear, popup);
+    f.render_widget(Paragraph::new(format!("\n > {}_", input))
+        .block(Block::bordered().title(" New Item  (Enter: Create | Esc: Cancel) ")
+        .border_style(Style::default().fg(Color::Yellow))), popup);
+}
+
+fn now_ts() -> prost_types::Timestamp {
+    prost_types::Timestamp { seconds: chrono::Utc::now().timestamp(), nanos: 0 }
 }

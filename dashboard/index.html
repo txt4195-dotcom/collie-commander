@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Collie Dashboard</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: 'JetBrains Mono', 'Fira Code', monospace; background: #0d1117; color: #c9d1d9; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+
+/* Top bar */
+#topbar { display: flex; align-items: center; gap: 12px; padding: 8px 16px; background: #161b22; border-bottom: 1px solid #30363d; flex-shrink: 0; }
+#topbar h1 { font-size: 14px; color: #f0f6fc; }
+#agents-list { display: flex; gap: 8px; flex-wrap: wrap; }
+.agent-chip { font-size: 11px; padding: 2px 8px; border-radius: 12px; background: #21262d; border: 1px solid #30363d; color: #8b949e; }
+.agent-chip.online { border-color: #238636; color: #3fb950; }
+
+/* Main grid */
+#main { display: grid; grid-template-columns: 1fr 400px; flex: 1; overflow: hidden; }
+
+/* Board panel */
+#board-panel { display: flex; flex-direction: column; border-right: 1px solid #30363d; overflow: hidden; }
+#board-header { padding: 10px 16px; background: #161b22; border-bottom: 1px solid #30363d; display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+#board-header h2 { font-size: 13px; color: #8b949e; text-transform: uppercase; letter-spacing: 1px; }
+#new-item-btn { margin-left: auto; font-size: 12px; padding: 4px 10px; background: #238636; border: none; border-radius: 6px; color: #fff; cursor: pointer; font-family: inherit; }
+#new-item-btn:hover { background: #2ea043; }
+#board-list { flex: 1; overflow-y: auto; }
+#new-item-form { padding: 12px 16px; border-top: 1px solid #30363d; display: none; flex-direction: column; gap: 6px; }
+#new-item-form input, #new-item-form textarea { background: #21262d; border: 1px solid #30363d; border-radius: 6px; color: #c9d1d9; font-family: inherit; font-size: 12px; padding: 6px 10px; resize: none; }
+#new-item-form textarea { height: 60px; }
+#new-item-form .row { display: flex; gap: 6px; }
+#new-item-form button { padding: 6px 12px; border: none; border-radius: 6px; cursor: pointer; font-family: inherit; font-size: 12px; }
+.btn-primary { background: #238636; color: #fff; }
+.btn-cancel { background: #21262d; color: #8b949e; border: 1px solid #30363d !important; }
+
+/* Board item */
+.board-item { padding: 10px 16px; border-bottom: 1px solid #21262d; cursor: pointer; }
+.board-item:hover { background: #161b22; }
+.board-item.expanded { background: #161b22; }
+.board-item-header { display: flex; align-items: center; gap: 8px; }
+.status-badge { font-size: 10px; padding: 2px 6px; border-radius: 4px; font-weight: bold; flex-shrink: 0; }
+.status-OPEN          { background: #21262d; color: #8b949e; }
+.status-TESTING       { background: #9e6a03; color: #e3b341; }
+.status-DEBUGGING     { background: #67060c; color: #f85149; }
+.status-ARCHITECTING  { background: #0c2d6b; color: #58a6ff; }
+.status-CODING        { background: #064e3b; color: #56d364; }
+.status-DONE          { background: #238636; color: #fff; }
+.item-title { font-size: 13px; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item-meta { font-size: 11px; color: #484f58; margin-top: 2px; }
+.item-detail { margin-top: 10px; display: none; flex-direction: column; gap: 8px; }
+.board-item.expanded .item-detail { display: flex; }
+.field { display: flex; flex-direction: column; gap: 3px; }
+.field label { font-size: 10px; color: #8b949e; text-transform: uppercase; letter-spacing: 1px; }
+.field-content { font-size: 12px; background: #0d1117; border: 1px solid #30363d; border-radius: 4px; padding: 6px 8px; white-space: pre-wrap; min-height: 30px; line-height: 1.5; color: #c9d1d9; }
+.field-content.pending { color: #484f58; font-style: italic; }
+.status-select { background: #21262d; border: 1px solid #30363d; border-radius: 4px; color: #c9d1d9; font-family: inherit; font-size: 11px; padding: 3px 6px; }
+.update-btn { align-self: flex-start; font-size: 11px; padding: 4px 10px; background: #21262d; border: 1px solid #30363d; border-radius: 4px; color: #8b949e; cursor: pointer; font-family: inherit; }
+.update-btn:hover { color: #c9d1d9; border-color: #8b949e; }
+
+/* Chat panel */
+#chat-panel { display: flex; flex-direction: column; overflow: hidden; }
+#chat-header { padding: 10px 16px; background: #161b22; border-bottom: 1px solid #30363d; flex-shrink: 0; }
+#chat-header h2 { font-size: 13px; color: #8b949e; text-transform: uppercase; letter-spacing: 1px; }
+#chat-messages { flex: 1; overflow-y: auto; padding: 12px 16px; display: flex; flex-direction: column; gap: 6px; }
+.chat-line { display: flex; gap: 8px; font-size: 12px; line-height: 1.5; word-break: break-word; }
+.chat-sender { flex-shrink: 0; font-weight: bold; min-width: 80px; text-align: right; }
+.chat-sender.human { color: #3fb950; }
+.chat-sender.agent { color: #58a6ff; }
+.chat-content { color: #c9d1d9; flex: 1; }
+#chat-input-area { padding: 10px 16px; border-top: 1px solid #30363d; display: flex; gap: 8px; flex-shrink: 0; }
+#chat-input { flex: 1; background: #21262d; border: 1px solid #30363d; border-radius: 6px; color: #c9d1d9; font-family: inherit; font-size: 13px; padding: 8px 12px; }
+#chat-input:focus { outline: none; border-color: #58a6ff; }
+#chat-send-btn { padding: 8px 14px; background: #1f6feb; border: none; border-radius: 6px; color: #fff; cursor: pointer; font-family: inherit; font-size: 13px; }
+#chat-send-btn:hover { background: #388bfd; }
+
+/* Scrollbar */
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-track { background: #0d1117; }
+::-webkit-scrollbar-thumb { background: #30363d; border-radius: 3px; }
+.empty-state { padding: 24px; text-align: center; color: #484f58; font-size: 13px; }
+</style>
+</head>
+<body>
+
+<div id="topbar">
+  <h1>🐶 Collie</h1>
+  <div id="agents-list"><span style="color:#484f58;font-size:12px">loading...</span></div>
+</div>
+
+<div id="main">
+  <!-- Board -->
+  <div id="board-panel">
+    <div id="board-header">
+      <h2>Board</h2>
+      <button id="new-item-btn" onclick="toggleNewForm()">+ New</button>
+    </div>
+    <div id="new-item-form">
+      <input id="new-title" placeholder="Title" />
+      <textarea id="new-brief" placeholder="Brief description (optional)"></textarea>
+      <div class="row">
+        <button class="btn-primary" onclick="createItem()">Create</button>
+        <button class="btn-cancel" onclick="toggleNewForm()">Cancel</button>
+      </div>
+    </div>
+    <div id="board-list"><div class="empty-state">No board items.</div></div>
+  </div>
+
+  <!-- Chat -->
+  <div id="chat-panel">
+    <div id="chat-header"><h2>Group Chat</h2></div>
+    <div id="chat-messages"></div>
+    <div id="chat-input-area">
+      <input id="chat-input" placeholder="Message agents..." onkeydown="if(e.key==='Enter')sendChat()" />
+      <button id="chat-send-btn" onclick="sendChat()">Send</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const STATUSES = ['OPEN','TESTING','DEBUGGING','ARCHITECTING','CODING','DONE'];
+let boardItems = [];
+let expandedId = null;
+
+// --- Agents ---
+async function loadAgents() {
+  try {
+    const res = await fetch('/api/agents');
+    const agents = await res.json();
+    const el = document.getElementById('agents-list');
+    if (!agents.length) { el.innerHTML = '<span style="color:#484f58;font-size:12px">no agents</span>'; return; }
+    el.innerHTML = agents.map(a =>
+      `<span class="agent-chip online">${a.agent_id}</span>`
+    ).join('');
+  } catch {}
+}
+
+// --- Board ---
+async function loadBoard() {
+  try {
+    const res = await fetch('/api/board');
+    boardItems = await res.json();
+    renderBoard();
+  } catch {}
+}
+
+function renderBoard() {
+  const el = document.getElementById('board-list');
+  if (!boardItems.length) { el.innerHTML = '<div class="empty-state">No items. Create one with + New.</div>'; return; }
+  el.innerHTML = boardItems.map(item => itemHTML(item)).join('');
+}
+
+function itemHTML(item) {
+  const expanded = item.id === expandedId;
+  const date = item.created_at ? item.created_at.slice(0, 10) : '';
+  return `
+<div class="board-item${expanded?' expanded':''}" id="item-${item.id}" onclick="toggleItem('${item.id}')">
+  <div class="board-item-header">
+    <span class="status-badge status-${item.status}">${item.status}</span>
+    <span class="item-title">${esc(item.title)}</span>
+  </div>
+  <div class="item-meta">${item.id.slice(0,8)} · ${item.created_by} · ${date}</div>
+  <div class="item-detail" onclick="event.stopPropagation()">
+    <div class="field">
+      <label>Brief</label>
+      <div class="field-content">${esc(item.brief||'')}</div>
+    </div>
+    <div class="field">
+      <label>Test Result</label>
+      <div class="field-content${!item.test_result?' pending':''}">${esc(item.test_result||'(pending)')}</div>
+    </div>
+    <div class="field">
+      <label>Root Cause</label>
+      <div class="field-content${!item.root_cause?' pending':''}">${esc(item.root_cause||'(pending)')}</div>
+    </div>
+    <div class="field">
+      <label>Structural Decision</label>
+      <div class="field-content${!item.decision?' pending':''}">${esc(item.decision||'(pending)')}</div>
+    </div>
+    <div class="field">
+      <label>Implementation</label>
+      <div class="field-content${!item.implementation?' pending':''}">${esc(item.implementation||'(pending)')}</div>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <label style="font-size:10px;color:#8b949e">Status:</label>
+      <select class="status-select" id="status-${item.id}" onclick="event.stopPropagation()">
+        ${STATUSES.map(s=>`<option value="${s}"${s===item.status?' selected':''}>${s}</option>`).join('')}
+      </select>
+      <button class="update-btn" onclick="updateItem('${item.id}')">Update Status</button>
+    </div>
+  </div>
+</div>`;
+}
+
+function toggleItem(id) {
+  expandedId = expandedId === id ? null : id;
+  renderBoard();
+}
+
+function toggleNewForm() {
+  const f = document.getElementById('new-item-form');
+  f.style.display = f.style.display === 'flex' ? 'none' : 'flex';
+  if (f.style.display === 'flex') document.getElementById('new-title').focus();
+}
+
+async function createItem() {
+  const title = document.getElementById('new-title').value.trim();
+  const brief = document.getElementById('new-brief').value.trim();
+  if (!title) return;
+  await fetch('/api/board', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ title, brief: brief||title })
+  });
+  document.getElementById('new-title').value = '';
+  document.getElementById('new-brief').value = '';
+  toggleNewForm();
+  await loadBoard();
+}
+
+async function updateItem(id) {
+  const status = document.getElementById('status-'+id).value;
+  await fetch('/api/board/'+id, {
+    method: 'PUT',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ status })
+  });
+  await loadBoard();
+}
+
+// --- Chat ---
+const MAX_CHAT_LINES = 500;
+
+function appendChat(sender, content, isHuman) {
+  const el = document.getElementById('chat-messages');
+  const line = document.createElement('div');
+  line.className = 'chat-line';
+  const senderEl = document.createElement('span');
+  senderEl.className = 'chat-sender ' + (isHuman||sender==='human' ? 'human' : 'agent');
+  senderEl.textContent = sender;
+  const contentEl = document.createElement('span');
+  contentEl.className = 'chat-content';
+  contentEl.textContent = content;
+  line.appendChild(senderEl);
+  line.appendChild(contentEl);
+  el.appendChild(line);
+  // trim
+  while (el.children.length > MAX_CHAT_LINES) el.removeChild(el.firstChild);
+  el.scrollTop = el.scrollHeight;
+}
+
+async function sendChat() {
+  const input = document.getElementById('chat-input');
+  const msg = input.value.trim();
+  if (!msg) return;
+  input.value = '';
+  appendChat('human', msg, true);
+  await fetch('/api/chat', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ content: msg, from: 'human' })
+  });
+}
+
+document.getElementById('chat-input').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); }
+});
+
+// --- SSE ---
+function startSSE() {
+  const es = new EventSource('/api/stream');
+  es.onmessage = (e) => {
+    try {
+      const ev = JSON.parse(e.data);
+      if (ev.type === 'chat') {
+        if (ev.sender !== 'human') appendChat(ev.sender, ev.content);
+      } else if (ev.type === 'agent_output') {
+        for (const line of ev.data.split('\n')) {
+          if (line.trim()) appendChat(ev.agent_id, line);
+        }
+      } else if (ev.type === 'board_update') {
+        loadBoard();
+      }
+    } catch {}
+  };
+  es.onerror = () => setTimeout(startSSE, 3000);
+}
+
+function esc(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+// --- Init ---
+loadAgents();
+loadBoard();
+startSSE();
+setInterval(loadAgents, 5000);
+</script>
+</body>
+</html>

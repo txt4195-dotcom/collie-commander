@@ -4,10 +4,11 @@ use async_nats::jetstream::kv;
 use async_nats::jetstream::stream;
 use bytes::Bytes;
 
-use crate::protocol::AgentInfo;
+use crate::protocol::{AgentInfo, BoardItem, ChatMessage};
 
 pub const STREAM_NAME: &str = "HUB";
 const KV_BUCKET: &str = "collie_agents";
+const BOARD_BUCKET: &str = "collie_board";
 
 pub struct NatsHub {
     pub client: async_nats::Client,
@@ -80,6 +81,64 @@ impl NatsHub {
         let kv = self.ensure_kv().await?;
         kv.delete(agent_id).await?;
         Ok(())
+    }
+
+    pub async fn chat_send(&self, sender: &str, content: &str) -> Result<()> {
+        let msg = ChatMessage {
+            sender: sender.to_string(),
+            content: content.to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+        };
+        let payload = serde_json::to_vec(&msg)?;
+        self.js.publish("hub.chat".to_string(), Bytes::copy_from_slice(&payload)).await?.await?;
+        Ok(())
+    }
+
+    async fn ensure_board_kv(&self) -> Result<kv::Store> {
+        let store = self.js.create_key_value(kv::Config {
+            bucket: BOARD_BUCKET.to_string(),
+            history: 10,
+            ..Default::default()
+        }).await?;
+        Ok(store)
+    }
+
+    pub async fn board_put(&self, item: &BoardItem) -> Result<()> {
+        let kv = self.ensure_board_kv().await?;
+        let data = serde_json::to_vec(item)?;
+        kv.put(&item.id, data.into()).await?;
+        let _ = self.client.publish(
+            format!("board.updated.{}", item.id),
+            serde_json::to_vec(item)?.into(),
+        ).await;
+        Ok(())
+    }
+
+    pub async fn board_list(&self) -> Result<Vec<BoardItem>> {
+        let kv = self.ensure_board_kv().await?;
+        let mut items = Vec::new();
+        use futures::StreamExt;
+        let mut keys = kv.keys().await?;
+        while let Some(key) = keys.next().await {
+            let key = key?;
+            if let Some(entry) = kv.get(&key).await? {
+                if let Ok(item) = serde_json::from_slice::<BoardItem>(&entry) {
+                    items.push(item);
+                }
+            }
+        }
+        items.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        Ok(items)
+    }
+
+    pub async fn board_get(&self, id: &str) -> Result<Option<BoardItem>> {
+        let kv = self.ensure_board_kv().await?;
+        if let Some(entry) = kv.get(id).await? {
+            if let Ok(item) = serde_json::from_slice::<BoardItem>(&entry) {
+                return Ok(Some(item));
+            }
+        }
+        Ok(None)
     }
 
     pub async fn list_agents(&self) -> Result<Vec<AgentInfo>> {

@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Collie Commander — Docs</title>
+<style>
+:root {
+  --bg:      #0d1117;
+  --bg2:     #161b22;
+  --bg3:     #21262d;
+  --border:  #30363d;
+  --text:    #c9d1d9;
+  --muted:   #8b949e;
+  --green:   #3fb950;
+  --blue:    #58a6ff;
+  --yellow:  #e3b341;
+  --purple:  #bc8cff;
+  --cyan:    #39d5ff;
+  --orange:  #ffa657;
+  --red:     #f85149;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; }
+a { color: var(--blue); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+/* Layout */
+nav { position: fixed; top: 0; left: 0; width: 220px; height: 100vh; background: var(--bg2); border-right: 1px solid var(--border); padding: 24px 16px; overflow-y: auto; z-index: 10; }
+main { margin-left: 220px; padding: 40px 48px; max-width: 960px; }
+nav h2 { font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 1px; margin-bottom: 12px; }
+nav ul { list-style: none; }
+nav li { margin-bottom: 4px; }
+nav a { display: block; font-size: 13px; padding: 4px 8px; border-radius: 4px; color: var(--text); }
+nav a:hover { background: var(--bg3); text-decoration: none; }
+nav .logo { font-size: 18px; font-weight: bold; margin-bottom: 24px; color: var(--green); }
+
+/* Typography */
+h1 { font-size: 32px; color: var(--text); margin-bottom: 8px; }
+h2 { font-size: 22px; color: var(--text); margin: 48px 0 16px; padding-top: 48px; border-top: 1px solid var(--border); }
+h3 { font-size: 16px; color: var(--blue); margin: 24px 0 8px; }
+p  { margin-bottom: 12px; color: var(--text); }
+.subtitle { color: var(--muted); font-size: 16px; margin-bottom: 32px; }
+
+/* Code */
+code { font-family: 'JetBrains Mono', 'Fira Code', monospace; font-size: 13px; }
+pre { background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow-x: auto; margin: 12px 0; }
+pre code { color: var(--text); }
+.inline { background: var(--bg3); border: 1px solid var(--border); border-radius: 4px; padding: 1px 6px; font-size: 12px; }
+
+/* Cards */
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; margin: 16px 0; }
+.card { background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
+.card h4 { font-size: 13px; color: var(--blue); margin-bottom: 4px; }
+.card p  { font-size: 12px; color: var(--muted); margin: 0; }
+
+/* Tables */
+table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13px; }
+th { text-align: left; padding: 8px 12px; background: var(--bg3); color: var(--muted); text-transform: uppercase; font-size: 11px; letter-spacing: 0.5px; border-bottom: 1px solid var(--border); }
+td { padding: 8px 12px; border-bottom: 1px solid var(--bg3); vertical-align: top; }
+tr:last-child td { border-bottom: none; }
+
+/* Diagram */
+.diagram { background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 24px; margin: 16px 0; font-family: monospace; font-size: 13px; line-height: 1.8; white-space: pre; overflow-x: auto; }
+
+/* Badges */
+.badge { display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 600; }
+.done   { background: #1a3a1f; color: var(--green); }
+.wip    { background: #3a2f00; color: var(--yellow); }
+.todo   { background: #1a1a2e; color: var(--muted); }
+
+/* Pipeline */
+.pipeline { display: flex; align-items: center; gap: 8px; margin: 16px 0; flex-wrap: wrap; }
+.stage { background: var(--bg3); border: 1px solid var(--border); border-radius: 6px; padding: 6px 14px; font-size: 13px; font-family: monospace; }
+.stage.open   { border-color: var(--muted);  color: var(--muted); }
+.stage.test   { border-color: var(--yellow); color: var(--yellow); }
+.stage.debug  { border-color: var(--red);    color: var(--red); }
+.stage.arch   { border-color: var(--blue);   color: var(--blue); }
+.stage.code   { border-color: var(--cyan);   color: var(--cyan); }
+.stage.done   { border-color: var(--green);  color: var(--green); }
+.arrow { color: var(--muted); }
+
+/* Proto */
+.proto-block { background: var(--bg2); border-left: 3px solid var(--purple); border-radius: 0 8px 8px 0; padding: 16px; margin: 8px 0; }
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="logo">🐶 Collie</div>
+  <h2>Navigation</h2>
+  <ul>
+    <li><a href="#overview">Overview</a></li>
+    <li><a href="#architecture">Architecture</a></li>
+    <li><a href="#modules">Modules</a></li>
+    <li><a href="#dataflow">Data Flow</a></li>
+    <li><a href="#proto">gRPC API</a></li>
+    <li><a href="#pipeline">Board Pipeline</a></li>
+    <li><a href="#cli">CLI</a></li>
+    <li><a href="#config">collie.toml</a></li>
+    <li><a href="#docker">Docker</a></li>
+    <li><a href="#status">Status</a></li>
+  </ul>
+</nav>
+
+<main>
+
+<!-- ── OVERVIEW ── -->
+<h1>Collie Commander</h1>
+<p class="subtitle">AI Agent Orchestrator — gRPC + SQLite + PTY</p>
+
+<p>Claude Code 인스턴스들을 PTY로 스폰하고, gRPC로 연결하고, Board를 통해 협업시키는 시스템. 에이전트들이 처리한 경험은 Growth Loop를 통해 Learned Patterns로 축적된다.</p>
+
+<div class="cards">
+  <div class="card">
+    <h4>gRPC Hub</h4>
+    <p>Cloudflare 네이티브 HTTP/2. 바이너리(스크린샷, VNC 프레임) 직접 전송.</p>
+  </div>
+  <div class="card">
+    <h4>Board Pipeline</h4>
+    <p>item 상태 변경 → 담당 에이전트 자동 dispatch. OPEN→TESTING→DEBUGGING→CODING→DONE.</p>
+  </div>
+  <div class="card">
+    <h4>Group Chat</h4>
+    <p>human + 모든 에이전트가 공유하는 채팅. 새 Board item 생성의 출발점.</p>
+  </div>
+  <div class="card">
+    <h4>Growth Loop</h4>
+    <p>로그(객관) vs Learned Patterns(주관) 대조 → blindspot 발견 → 에이전트 진화.</p>
+  </div>
+</div>
+
+<!-- ── ARCHITECTURE ── -->
+<h2 id="architecture">Architecture</h2>
+
+<div class="diagram">┌─────────────────────────────────────────────────────────────────┐
+│                        External Access                          │
+│           Browser / Remote Client / Other Machine              │
+└───────────────────────┬─────────────────────────────────────────┘
+                        │ wss:// (HTTP/2)
+               Cloudflare Proxy
+                        │
+          ┌─────────────▼──────────────┐
+          │    collie-commander        │
+          │                            │
+          │  gRPC Server :50051        │◄── collie-commander cli
+          │  Web Dashboard :3001       │◄── browser
+          │  TUI Console               │
+          │                            │
+          │  ┌──────────────────────┐  │
+          │  │   Hub (broadcast)    │  │
+          │  │  output / chat /     │  │
+          │  │  board / media       │  │
+          │  └──────┬───────────────┘  │
+          │         │                  │
+          │  ┌──────▼───────────────┐  │
+          │  │   AgentManager       │  │
+          │  │  ┌────┐ ┌────┐ ┌──┐ │  │
+          │  │  │PTY │ │PTY │ │..│ │  │
+          │  │  │tstr│ │dbgr│ │  │ │  │
+          │  │  └────┘ └────┘ └──┘ │  │
+          │  └──────────────────────┘  │
+          │                            │
+          │  SQLite (collie.db)        │
+          │  board_items table         │
+          └────────────────────────────┘</div>
+
+<!-- ── MODULES ── -->
+<h2 id="modules">Modules</h2>
+
+<table>
+  <tr><th>파일</th><th>역할</th><th>상태</th></tr>
+  <tr><td><code>proto/collie.proto</code></td><td>gRPC 스키마 정의. 모든 메시지 타입과 서비스 메서드.</td><td><span class="badge done">✅ done</span></td></tr>
+  <tr><td><code>src/server.rs</code></td><td>gRPC CollieHub 서비스 구현. 모든 RPC 핸들러. collie.toml 에서 에이전트 자동 스폰.</td><td><span class="badge done">✅ done</span></td></tr>
+  <tr><td><code>src/hub.rs</code></td><td>in-process broadcast 채널 4개 (output, chat, board, media). NATS를 대체하는 내부 pub/sub.</td><td><span class="badge done">✅ done</span></td></tr>
+  <tr><td><code>src/db.rs</code></td><td>SQLite board_items 테이블 CRUD. rusqlite 번들.</td><td><span class="badge done">✅ done</span></td></tr>
+  <tr><td><code>src/agent.rs</code></td><td>AgentManager — spawn/stop/send_input. PTY 에이전트 lifecycle.</td><td><span class="badge done">✅ done</span></td></tr>
+  <tr><td><code>src/runner.rs</code></td><td>AgentRunner — PTY 생성, stdout→hub.output broadcast, stdin 채널.</td><td><span class="badge done">✅ done</span></td></tr>
+  <tr><td><code>src/tui.rs</code></td><td>ratatui TUI. tonic 클라이언트로 gRPC 스트림 구독. Agents/Chat/Board/Detail 뷰.</td><td><span class="badge done">✅ done</span></td></tr>
+  <tr><td><code>src/dashboard.rs</code></td><td>Axum 웹 대시보드. SSE로 gRPC 스트림 브릿지. REST → gRPC 프록시.</td><td><span class="badge done">✅ done</span></td></tr>
+  <tr><td><code>src/main.rs</code></td><td>CLI 진입점. serve / console / dashboard / board / chat 커맨드.</td><td><span class="badge done">✅ done</span></td></tr>
+  <tr><td><code>src/watcher.rs</code></td><td>Board pipeline 자동화, chat broadcast. (server.rs에 인라인됨)</td><td><span class="badge done">✅ done</span></td></tr>
+  <tr><td><code>dashboard/index.html</code></td><td>웹 대시보드 UI. Board CRUD, Group Chat, SSE 실시간 업데이트.</td><td><span class="badge done">✅ done</span></td></tr>
+  <tr><td><code>scripts/start.sh</code></td><td>Docker 컨테이너 시작. VNC + noVNC + openbox + collie 서비스.</td><td><span class="badge done">✅ done</span></td></tr>
+</table>
+
+<!-- ── DATA FLOW ── -->
+<h2 id="dataflow">Data Flow</h2>
+
+<h3>에이전트 출력</h3>
+<div class="diagram">PTY stdout
+  → runner.rs (read loop)
+  → hub.output broadcast
+  → ┌─ StreamOutput gRPC 구독자 (TUI, Dashboard SSE)
+    └─ server.rs board watcher (dispatch 트리거)</div>
+
+<h3>Chat 전송</h3>
+<div class="diagram">SendChat gRPC (human or agent)
+  → hub.chat broadcast
+  → StreamChat 구독자 (TUI, Dashboard)
+  → 모든 에이전트 stdin ("[CHAT] sender: content\n")</div>
+
+<h3>Board item 업데이트</h3>
+<div class="diagram">UpdateItem gRPC
+  → SQLite board_items UPDATE
+  → hub.board broadcast
+  → WatchItems 구독자 (Dashboard 실시간)
+  → board pipeline dispatch → 담당 에이전트 stdin ([BOARD_TASK])</div>
+
+<h3>미디어 (스크린샷, VNC)</h3>
+<div class="diagram">SendMedia gRPC (stream of MediaFrame)
+  → hub.media broadcast
+  → StreamMedia 구독자 (Dashboard SSE → base64 → browser)</div>
+
+<!-- ── PROTO ── -->
+<h2 id="proto">gRPC API</h2>
+
+<h3>Service: CollieHub</h3>
+
+<table>
+  <tr><th>Method</th><th>Input</th><th>Output</th><th>설명</th></tr>
+  <tr><td><code>SpawnAgent</code></td><td>AgentConfig</td><td>AgentInfo</td><td>PTY로 에이전트 프로세스 스폰</td></tr>
+  <tr><td><code>StopAgent</code></td><td>AgentId</td><td>Empty</td><td>에이전트 종료</td></tr>
+  <tr><td><code>ListAgents</code></td><td>Empty</td><td>AgentsResponse</td><td>실행 중인 에이전트 목록</td></tr>
+  <tr><td><code>SendToAgent</code></td><td>AgentInput</td><td>Empty</td><td>에이전트 stdin으로 raw bytes 전송</td></tr>
+  <tr><td><code>StreamOutput</code></td><td>AgentFilter</td><td>stream AgentOutput</td><td>에이전트 stdout 실시간 스트림</td></tr>
+  <tr><td><code>SendChat</code></td><td>ChatMessage</td><td>Empty</td><td>그룹 채팅 메시지 전송 + 모든 에이전트에 포워드</td></tr>
+  <tr><td><code>StreamChat</code></td><td>Empty</td><td>stream ChatMessage</td><td>채팅 실시간 스트림</td></tr>
+  <tr><td><code>CreateItem</code></td><td>CreateBoardRequest</td><td>BoardItem</td><td>Board item 생성 + pipeline dispatch</td></tr>
+  <tr><td><code>GetItem</code></td><td>ItemId</td><td>BoardItem</td><td>단일 item 조회</td></tr>
+  <tr><td><code>UpdateItem</code></td><td>UpdateBoardRequest</td><td>BoardItem</td><td>status/field 업데이트 + pipeline dispatch</td></tr>
+  <tr><td><code>ListItems</code></td><td>Empty</td><td>BoardItems</td><td>전체 board 조회</td></tr>
+  <tr><td><code>WatchItems</code></td><td>Empty</td><td>stream BoardItem</td><td>board 변경 실시간 스트림</td></tr>
+  <tr><td><code>SendMedia</code></td><td>stream MediaFrame</td><td>Empty</td><td>스크린샷/VNC 프레임 업로드</td></tr>
+  <tr><td><code>StreamMedia</code></td><td>MediaFilter</td><td>stream MediaFrame</td><td>미디어 실시간 스트림</td></tr>
+</table>
+
+<h3>MediaFrame</h3>
+<div class="proto-block"><code>message MediaFrame {<br>
+&nbsp;&nbsp;string source = 1;   // agent_id | "vnc" | "dashboard"<br>
+&nbsp;&nbsp;MediaType type = 2;   // SCREENSHOT | VNC_FRAME | VIDEO_CHUNK<br>
+&nbsp;&nbsp;bytes data = 3;       // raw binary — PNG, JPEG, H264...<br>
+&nbsp;&nbsp;Timestamp ts = 4;<br>
+&nbsp;&nbsp;map&lt;string,string&gt; meta = 5;  // width, height, format...<br>
+}</code></div>
+
+<!-- ── PIPELINE ── -->
+<h2 id="pipeline">Board Pipeline</h2>
+
+<p>Board item의 status가 변경되면 collie.toml의 <code>handles_board_stage</code> 설정에 따라 담당 에이전트 stdin으로 <code>[BOARD_TASK]</code> 메시지가 자동 전달된다.</p>
+
+<div class="pipeline">
+  <div class="stage open">OPEN</div>
+  <span class="arrow">→ tester →</span>
+  <div class="stage test">TESTING</div>
+  <span class="arrow">→ debugger →</span>
+  <div class="stage debug">DEBUGGING</div>
+  <span class="arrow">→ architect →</span>
+  <div class="stage arch">ARCHITECTING</div>
+  <span class="arrow">→ programmer →</span>
+  <div class="stage code">CODING</div>
+  <span class="arrow">→</span>
+  <div class="stage done">DONE</div>
+</div>
+
+<p>에이전트가 받는 메시지 형식:</p>
+<pre><code>[BOARD_TASK]
+id: abc12345
+status: OPEN
+title: WS connection crash under load
+
+brief:
+봇 3개 + 브라우저 동시 접속 시 15초 후 WS 끊김
+
+Your job: test this.
+When done:
+  collie-commander board update abc12345 --status testing --test-result "&lt;findings&gt;"</code></pre>
+
+<p>에이전트(Claude)는 이 메시지를 받으면 코드 분석 → 처리 → CLI로 결과를 board에 기록한다.</p>
+
+<!-- ── CLI ── -->
+<h2 id="cli">CLI</h2>
+
+<table>
+  <tr><th>커맨드</th><th>설명</th></tr>
+  <tr><td><code>collie-commander serve --config collie.toml</code></td><td>gRPC 서버 시작 + collie.toml의 에이전트 자동 스폰</td></tr>
+  <tr><td><code>collie-commander console</code></td><td>ratatui TUI (Agents / Chat / Board 탭)</td></tr>
+  <tr><td><code>collie-commander dashboard --port 3001</code></td><td>웹 대시보드 (Board + Chat + 실시간 SSE)</td></tr>
+  <tr><td><code>collie-commander board list</code></td><td>Board item 목록</td></tr>
+  <tr><td><code>collie-commander board create "title"</code></td><td>새 Board item 생성</td></tr>
+  <tr><td><code>collie-commander board update &lt;id&gt; --status testing</code></td><td>status/field 업데이트</td></tr>
+  <tr><td><code>collie-commander chat "message"</code></td><td>그룹 채팅에 메시지 전송</td></tr>
+</table>
+
+<h3>환경변수</h3>
+<table>
+  <tr><th>변수</th><th>기본값</th><th>설명</th></tr>
+  <tr><td><code>COLLIE_GRPC_ADDR</code></td><td><code>0.0.0.0:50051</code></td><td>gRPC 서버/클라이언트 주소</td></tr>
+  <tr><td><code>ANTHROPIC_API_KEY</code></td><td>-</td><td>Claude 에이전트 인증</td></tr>
+</table>
+
+<!-- ── CONFIG ── -->
+<h2 id="config">collie.toml</h2>
+
+<pre><code>[[agents]]
+id = "tester"
+command = "claude"
+args = ["--dangerously-skip-permissions"]
+handles_board_stage = "open"       # OPEN 상태 item 담당
+
+[agents.provision]
+workdir = "/workspace/my-project"  # 에이전트 작업 디렉토리
+
+[[agents]]
+id = "debugger"
+command = "claude"
+args = ["--dangerously-skip-permissions"]
+handles_board_stage = "testing"    # TESTING 상태 item 담당
+
+[[agents]]
+id = "architect"
+command = "claude"
+args = ["--dangerously-skip-permissions"]
+handles_board_stage = "debugging"
+
+[[agents]]
+id = "programmer"
+command = "claude"
+args = ["--dangerously-skip-permissions"]
+handles_board_stage = "architecting"</code></pre>
+
+<!-- ── DOCKER ── -->
+<h2 id="docker">Docker</h2>
+
+<pre><code># 환경변수
+export ANTHROPIC_API_KEY=sk-...
+export PROJECT_DIR=/path/to/project
+
+# 빌드 & 실행
+docker compose up --build</code></pre>
+
+<table>
+  <tr><th>포트</th><th>서비스</th></tr>
+  <tr><td><code>50051</code></td><td>gRPC (Cloudflare 프록시 — HTTP/2)</td></tr>
+  <tr><td><code>3001</code></td><td>웹 대시보드 (Axum)</td></tr>
+  <tr><td><code>6080</code></td><td>noVNC 웹 (브라우저로 VNC 접속)</td></tr>
+  <tr><td><code>5901</code></td><td>raw VNC (TigerVNC)</td></tr>
+</table>
+
+<p>VNC 데스크탑 (<code>http://localhost:6080</code>)에서 tmux로 두 pane이 열린다:</p>
+<pre><code>┌───────────────────────┬──────────────────────────────┐
+│  collie-commander     │  collie-commander console    │
+│  serve (daemon logs)  │  (TUI — Agents/Chat/Board)   │
+└───────────────────────┴──────────────────────────────┘</code></pre>
+
+<!-- ── STATUS ── -->
+<h2 id="status">Implementation Status</h2>
+
+<table>
+  <tr><th>기능</th><th>상태</th></tr>
+  <tr><td>gRPC 서버 (CollieHub 전체)</td><td><span class="badge done">✅ done</span></td></tr>
+  <tr><td>SQLite board CRUD</td><td><span class="badge done">✅ done</span></td></tr>
+  <tr><td>in-process broadcast hub</td><td><span class="badge done">✅ done</span></td></tr>
+  <tr><td>PTY 에이전트 스폰</td><td><span class="badge done">✅ done</span></td></tr>
+  <tr><td>Board pipeline 자동 dispatch</td><td><span class="badge done">✅ done</span></td></tr>
+  <tr><td>Group chat (hub.chat)</td><td><span class="badge done">✅ done</span></td></tr>
+  <tr><td>ratatui TUI (gRPC 클라이언트)</td><td><span class="badge done">✅ done</span></td></tr>
+  <tr><td>웹 대시보드 + SSE</td><td><span class="badge done">✅ done</span></td></tr>
+  <tr><td>VNC 데스크탑 (Docker)</td><td><span class="badge done">✅ done</span></td></tr>
+  <tr><td>collie.toml 에이전트 자동 스폰</td><td><span class="badge done">✅ done</span></td></tr>
+  <tr><td>미디어 스트리밍 (스크린샷/VNC)</td><td><span class="badge wip">⏳ proto 완성, UI 미구현</span></td></tr>
+  <tr><td>MCP 서버 (agent용 board/chat 도구)</td><td><span class="badge todo">📋 todo</span></td></tr>
+  <tr><td>에이전트 provision (CLAUDE.md 주입)</td><td><span class="badge todo">📋 todo</span></td></tr>
+  <tr><td>Growth Loop 자동 트리거</td><td><span class="badge todo">📋 todo</span></td></tr>
+</table>
+
+</main>
+</body>
+</html>
